@@ -1,0 +1,41 @@
+# Prueba: ¿GitHub puede leer un partido de YouTube? (para que el Trainer busque jugadas solas desde un link)
+# Corre una vez al subir este archivo (o a mano). Trae el link del video con yt-dlp y saca 3 cuadros chicos con ffmpeg
+# (no baja el video entero). Deja lo que pasó en video_prueba/resultado.txt y lo sube al repositorio.
+name: Prueba YouTube (Trainer)
+on:
+  push:
+    paths: ['.github/workflows/prueba-youtube.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  prueba:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar yt-dlp y ffmpeg
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          python3 -m pip install -q -U yt-dlp
+      - name: Leer un partido (Ciudad A, A3QJIq7R9cQ)
+        continue-on-error: true
+        run: |
+          mkdir -p video_prueba
+          {
+            echo "fecha: $(date -u)"
+            echo "yt-dlp: $(yt-dlp --version)"
+            if U=$(yt-dlp -f "bv*[height<=360][ext=mp4]/bv*[height<=360]/best[height<=360]" -g "https://www.youtube.com/watch?v=A3QJIq7R9cQ" 2>video_prueba/error.txt); then
+              echo "link del video: ok"
+              ffmpeg -loglevel error -ss 600 -i "$(echo "$U" | head -1)" -vf "fps=1/5,scale=320:-2" -frames:v 3 video_prueba/c_%02d.jpg && echo "cuadros: $(ls video_prueba/*.jpg | wc -l)" || echo "cuadros: ERROR"
+            else
+              echo "link del video: ERROR"; head -c 1500 video_prueba/error.txt
+            fi
+          } 2>&1 | tee video_prueba/resultado.txt
+      - name: Guardar el resultado en el repositorio
+        run: |
+          git config user.name "robot"
+          git config user.email "robot@users.noreply.github.com"
+          git add video_prueba
+          git commit -m "Prueba YouTube: resultado" || exit 0
+          git pull --rebase -q && git push
