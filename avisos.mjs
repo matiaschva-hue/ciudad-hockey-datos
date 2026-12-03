@@ -125,6 +125,41 @@ if (hora >= 19 && hora < 23) {
   if (L.length) nuevo(`manana|${hoy}`, '🗓️ Mañana', L.join(' · ') + '. Dejalo preparado en Ciudad Studio.');
 }
 
+// 6) Player: cuando el cuerpo técnico publica un aviso o suma algo a la agenda, la Trainer deja una marca en ccba_player_cola/<equipo>
+// (solo cuántos, sin el contenido). Se compara con lo último que se avisó y se manda a los aparatos de ese equipo (ccba_player_push).
+// El aviso no lleva el texto: dice el equipo y qué hay de nuevo, y al tocarlo abre el Player.
+async function avisosPlayer() {
+  const ya = (await leer('ccba_push_log', 'player')) || { visto: {}, muertos: {} }; ya.visto ||= {}; ya.muertos ||= {};
+  const cola = (await getDocs(collection(db, 'ccba_player_cola'))).docs.map((d) => ({ eq: d.id, ...d.data() }));
+  const nombreEq = (eq) => eq.split('-').map((w, i) => (i === 2 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1))).join(' ').replace(/^(Damas|Caballeros) Segunda ([A-Z]+)$/, 'Segunda $2');
+  const lista = [];
+  for (const c of cola) {
+    const antes = ya.visto[c.eq], t = c.t?.toMillis ? c.t.toMillis() : 0, av = (c.av || 0) - (antes?.av || 0), ev = (c.ev || 0) - (antes?.ev || 0);
+    // un equipo que aparece por primera vez: solo si la marca es de las últimas 3 horas (no se avisa de cosas viejas)
+    if (!antes && Date.now() - t > 3 * 36e5) { ya.visto[c.eq] = { av: c.av || 0, ev: c.ev || 0 }; continue; }
+    if (av <= 0 && ev <= 0) continue;
+    const quien = c.quien === 'pf' ? 'PF' : 'DT';
+    const texto = av > 0 && ev > 0 ? `Hay ${av > 1 ? av + ' avisos nuevos' : 'un aviso nuevo'} y cambios en la agenda. Tocá para verlos.`
+      : av > 0 ? (av > 1 ? `${av} avisos nuevos del cuerpo técnico. Tocá para leerlos.` : `Nuevo aviso del ${quien}. Tocá para leerlo.`)
+      : ev > 1 ? `${ev} novedades en la agenda (entrenamientos, partidos o eventos). Tocá para verlas.` : 'Hay algo nuevo en la agenda. Tocá para verlo.';
+    lista.push({ eq: c.eq, titulo: nombreEq(c.eq), texto, url: av > 0 ? './?ver=eq' : './?ver=hoy', marca: { av: c.av || 0, ev: c.ev || 0 } });
+  }
+  const aparatos = lista.length ? (await getDocs(collection(db, 'ccba_player_push'))).docs.map((d) => ({ id: d.id, ...d.data() })).filter((a) => !ya.muertos[a.id]) : [];
+  console.log(`Player: ${lista.length} equipo(s) con novedades, ${aparatos.length} aparato(s) anotados`);
+  for (const a of lista) {
+    const para = aparatos.filter((x) => x.eq === a.eq); console.log(' ·', a.titulo, '—', a.texto, `(${para.length} aparato/s)`);
+    if (SECO) continue;
+    for (const x of para) {
+      try { await webpush.sendNotification(JSON.parse(x.sub), JSON.stringify({ titulo: a.titulo, texto: a.texto, url: a.url, tag: 'pl-' + a.eq }), { TTL: 12 * 3600 }); }
+      catch (e) { if (e.statusCode === 404 || e.statusCode === 410) { ya.muertos[x.id] = hoy; console.log('   aparato dado de baja'); } else console.log('   no se pudo mandar:', e.statusCode || e.message); }
+    }
+    ya.visto[a.eq] = a.marca;
+  }
+  const lim = dia(-60); for (const [k, f] of Object.entries(ya.muertos)) if (f < lim) delete ya.muertos[k];
+  if (!SECO) await setDoc(doc(db, 'ccba_push_log', 'player'), { ...ya, actualizado: new Date().toISOString() });
+}
+try { await avisosPlayer(); } catch (e) { console.log('Player:', e.message); }
+
 // envío
 const claves = (a) => (Array.isArray(a.clave) ? a.clave : [a.clave]);
 if (primeraVez && !process.env.PRUEBA) { console.log('Avisos: primera corrida, se marca lo actual como enviado sin mandar nada.'); for (const a of avisos) if (!/^acc\|/.test(claves(a)[0])) for (const k of claves(a)) log[k] = hoy; avisos.splice(0, avisos.length, ...avisos.filter((a) => /^acc\|/.test(claves(a)[0]))); for (const p of P.filter((p) => p.gc != null && p.fecha >= dia(-3))) { log[`res|${p.id}`] = hoy; log[`gol|${p.id}`] = hoy; } }
