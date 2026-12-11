@@ -129,7 +129,7 @@ if (hora >= 19 && hora < 23) {
 // (solo cuántos, sin el contenido). Se compara con lo último que se avisó y se manda a los aparatos de ese equipo (ccba_player_push).
 // El aviso no lleva el texto: dice el equipo y qué hay de nuevo, y al tocarlo abre el Player.
 async function avisosPlayer() {
-  const ya = (await leer('ccba_push_log', 'player')) || { visto: {}, muertos: {} }; ya.visto ||= {}; ya.muertos ||= {};
+  const ya = (await leer('ccba_push_log', 'player')) || { visto: {}, muertos: {} }; ya.visto ||= {}; ya.muertos ||= {}; ya.menc ||= {};
   const cola = (await getDocs(collection(db, 'ccba_player_cola'))).docs.map((d) => ({ eq: d.id, ...d.data() }));
   const nombreEq = (eq) => eq.split('-').map((w, i) => (i === 2 ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1))).join(' ').replace(/^(Damas|Caballeros) Segunda ([A-Z]+)$/, 'Segunda $2');
   const lista = [];
@@ -144,8 +144,22 @@ async function avisosPlayer() {
       : ev > 1 ? `${ev} novedades en la agenda (entrenamientos, partidos o eventos). Tocá para verlas.` : 'Hay algo nuevo en la agenda. Tocá para verlo.';
     lista.push({ eq: c.eq, titulo: nombreEq(c.eq), texto, url: av > 0 ? './?ver=eq' : './?ver=hoy', marca: { av: c.av || 0, ev: c.ev || 0 } });
   }
-  const aparatos = lista.length ? (await getDocs(collection(db, 'ccba_player_push'))).docs.map((d) => ({ id: d.id, ...d.data() })).filter((a) => !ya.muertos[a.id]) : [];
-  console.log(`Player: ${lista.length} equipo(s) con novedades, ${aparatos.length} aparato(s) anotados`);
+  // «Te nombraron» en el muro: un contador por persona (ccba_player_menc/<uid>: n, eq, t), sin el texto. Se avisa solo a sus celulares.
+  const mencs = [];
+  for (const d of (await getDocs(collection(db, 'ccba_player_menc'))).docs) { const m = d.data(), antes = ya.menc[d.id], t = m.t?.toMillis ? m.t.toMillis() : 0;
+    if (antes == null && Date.now() - t > 3 * 36e5) { ya.menc[d.id] = m.n || 0; continue; } // primera vez y viejo: no se avisa
+    if ((m.n || 0) > (antes || 0) && typeof m.eq === 'string') mencs.push({ uid: d.id, eq: m.eq, n: m.n, cuantas: (m.n || 0) - (antes || 0) }); }
+  const aparatos = lista.length || mencs.length ? (await getDocs(collection(db, 'ccba_player_push'))).docs.map((d) => ({ id: d.id, ...d.data() })).filter((a) => !ya.muertos[a.id]) : [];
+  console.log(`Player: ${lista.length} equipo(s) con novedades, ${mencs.length} persona(s) nombradas, ${aparatos.length} aparato(s) anotados`);
+  for (const m of mencs) {
+    const suyos = aparatos.filter((x) => x.uid === m.uid), para = suyos.some((x) => x.eq === m.eq) ? suyos.filter((x) => x.eq === m.eq) : suyos;
+    const texto = m.cuantas > 1 ? `Te nombraron ${m.cuantas} veces en el muro. Tocá para verlo.` : 'Te nombraron en el muro. Tocá para verlo.';
+    console.log(' · nombrada/o en', nombreEq(m.eq), `(${para.length} aparato/s)`);
+    if (!SECO) for (const x of para) {
+      try { await webpush.sendNotification(JSON.parse(x.sub), JSON.stringify({ titulo: nombreEq(m.eq), texto, url: './?ver=eq', tag: 'pl-menc-' + m.eq }), { TTL: 12 * 3600 }); }
+      catch (e) { if (e.statusCode === 404 || e.statusCode === 410) { ya.muertos[x.id] = hoy; console.log('   aparato dado de baja'); } else console.log('   no se pudo mandar:', e.statusCode || e.message); } }
+    ya.menc[m.uid] = m.n;
+  }
   for (const a of lista) {
     const para = aparatos.filter((x) => x.eq === a.eq); console.log(' ·', a.titulo, '—', a.texto, `(${para.length} aparato/s)`);
     if (SECO) continue;
